@@ -36,6 +36,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xproto.h>
 #include <X11/Xutil.h>
+#include <X11/Xresource.h>
 #ifdef XINERAMA
 #include <X11/extensions/Xinerama.h>
 #endif /* XINERAMA */
@@ -67,6 +68,7 @@ enum { NetSupported, NetWMName, NetWMState, NetWMCheck,
 enum { WMProtocols, WMDelete, WMState, WMTakeFocus, WMLast }; /* default atoms */
 enum { ClkTagBar, ClkLtSymbol, ClkStatusText, ClkWinTitle,
        ClkClientWin, ClkRootWin, ClkLast }; /* clicks */
+enum XResType {STRING, INTEGER, FLOAT};
 
 typedef union {
 	int i;
@@ -147,6 +149,12 @@ typedef struct {
 	int isfloating;
 	int monitor;
 } Rule;
+
+typedef struct {
+	const char *name;
+	enum XResType type;
+	void *dst;
+} XResPref;
 
 /* function declarations */
 static void applyrules(Client *c);
@@ -253,6 +261,9 @@ static int xerrordummy(Display *dpy, XErrorEvent *ee);
 static int xerrorstart(Display *dpy, XErrorEvent *ee);
 static void xinitvisual(void);
 static void zoom(const Arg *arg);
+static void xresload(const XResPref *resource);
+static void xresupdate(void);
+static void xresreload(const Arg *arg);
 
 /* variables */
 static const char broken[] = "broken";
@@ -290,6 +301,7 @@ static Display *dpy;
 static Drw *drw;
 static Monitor *mons, *selmon;
 static Window root, wmcheckwin;
+static XrmDatabase xrdb = NULL;
 static int useargb = 0;
 static Visual *visual;
 static int depth;
@@ -297,6 +309,11 @@ static Colormap cmap;
 
 /* configuration, allows nested code to access above variables */
 #include "config.h"
+
+/* strdup'd copies of STRING resource values, one per resources[] entry;
+ * the Xrm database owns ret.addr, so values must be copied before the
+ * database is replaced, and the previous copy freed on reload. */
+static char *xresstrowned[LENGTH(resources)];
 
 struct Pertag {
 	unsigned int curtag, prevtag; /* current and previous tag */
@@ -527,6 +544,7 @@ cleanup(void)
 	free(scheme);
 	XDestroyWindow(dpy, wmcheckwin);
 	drw_free(drw);
+	XrmDestroyDatabase(xrdb);
 	XSync(dpy, False);
 	XSetInputFocus(dpy, PointerRoot, RevertToPointerRoot, CurrentTime);
 	XDeleteProperty(dpy, root, netatom[NetActiveWindow]);
@@ -2630,6 +2648,104 @@ zoom(const Arg *arg)
 	pop(c);
 }
 
+void
+xresload(const XResPref *resource)
+{
+	char *type;
+	XrmValue ret;
+
+	if (!XrmGetResource(xrdb, resource->name, NULL, &type, &ret))
+		return;
+	if (!ret.addr || strncmp(type, "String", sizeof("String")))
+		return;
+
+	switch (resource->type) {
+	case STRING: {
+		/* ret.addr belongs to the database and dies with it; keep a
+		 * strdup'd copy and free the previous one (audit fix #8) */
+		size_t idx = (size_t)(resource - resources);
+		char *copy = strdup(ret.addr);
+
+		if (!copy)
+			return;
+		free(xresstrowned[idx]);
+		xresstrowned[idx] = copy;
+		*(char **)resource->dst = copy;
+		break;
+	}
+	case INTEGER:
+		*(int *)resource->dst = strtoul(ret.addr, NULL, 10);
+		break;
+	case FLOAT: {
+		/* the only FLOAT resource is mfact; keep it in its valid
+		 * range so a bad value cannot corrupt the layout (fix #14) */
+		float f = strtof(ret.addr, NULL);
+
+		*(float *)resource->dst = f < 0.05f ? 0.05f : f > 0.95f ? 0.95f : f;
+		break;
+	}
+	}
+}
+
+void
+xresupdate(void)
+{
+	Display *display;
+	char *resm;
+	const XResPref *p;
+
+	display = XOpenDisplay(NULL);
+	if (!display)
+		return;
+	resm = XResourceManagerString(display);
+	if (resm) {
+		if (xrdb)
+			XrmDestroyDatabase(xrdb);
+		xrdb = XrmGetStringDatabase(resm);
+		if (xrdb) {
+			for (p = resources; p < resources + LENGTH(resources); ++p)
+				xresload(p);
+		}
+	}
+	XCloseDisplay(display);
+}
+
+void
+xresreload(const Arg *arg)
+{
+	int i;
+	Monitor *m;
+	unsigned int alphas[] = {borderalpha, baralpha, OPAQUE};
+
+	xresupdate();
+
+	/* release any colors status2d allocated into the scratch scheme
+	 * before that scheme is freed and recreated (audit fix #8) */
+	status_resetcolors();
+	for (i = 0; i < LENGTH(colors); ++i) {
+		drw_scm_free(drw, scheme[i], 3);
+		scheme[i] = drw_scm_create(drw, colors[i], alphas, 3);
+	}
+	drw_scm_free(drw, scheme[LENGTH(colors)], 3);
+	scheme[LENGTH(colors)] = drw_scm_create(drw, colors[0], alphas, 3);
+
+	drw_fontset_free(drw->fonts);
+	drw_fontset_create(drw, fonts, LENGTH(fonts));
+	/* font metrics may have changed: refresh bar geometry and the
+	 * status width cache, and move the bar windows (audit fix #8) */
+	lrpad = drw->fonts->h + horizpadbar;
+	bh = drw->fonts->h + vertpadbar;
+	statuswidthcachevalid = 0;
+	for (m = mons; m; m = m->next) {
+		updatebarpos(m);
+		if (m->barwin)
+			XMoveResizeWindow(dpy, m->barwin, m->wx + sp, m->by + vp,
+			                  m->ww - 2 * sp, bh);
+	}
+	focus(NULL);
+	arrange(NULL);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2642,6 +2758,8 @@ main(int argc, char *argv[])
 	if (!(dpy = XOpenDisplay(NULL)))
 		die("dwm: cannot open display");
 	checkotherwm();
+	XrmInitialize();
+	xresupdate();
 	setup();
 #ifdef __OpenBSD__
 	if (pledge("stdio rpath proc exec", NULL) == -1)
