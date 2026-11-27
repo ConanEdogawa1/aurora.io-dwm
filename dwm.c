@@ -139,6 +139,8 @@ struct Monitor {
 	Window barwin;
 	const Layout *lt[2];
 	Pertag *pertag;
+	const Layout *lastlayout; /* saved layout for fullscreen() */
+	int lastshowbar;          /* saved showbar for fullscreen() */
 };
 
 typedef struct {
@@ -218,6 +220,7 @@ static void setclientstate(Client *c, long state);
 static void setclienttagprop(Client *c);
 static void setfocus(Client *c);
 static void setfullscreen(Client *c, int fullscreen);
+static void fullscreen(const Arg *arg);
 static void setgaps(int oh, int ov, int ih, int iv);
 static void incrgaps(const Arg *arg);
 static void incrigaps(const Arg *arg);
@@ -1940,6 +1943,36 @@ incrivgaps(const Arg *arg)
 		selmon->gappih,
 		selmon->gappiv + arg->i
 	);
+}
+
+void
+fullscreen(const Arg *arg)
+{
+	/* audit fix #10: the saved layout/showbar live in the Monitor, not
+	 * in a file-scope global shared by every monitor and tag, and the
+	 * bar state is restored directly instead of via togglebar(),
+	 * which would also flip the per-tag showbar record of whatever
+	 * tag happens to be current when leaving fullscreen. */
+	if (selmon->pertag->ltidxs[selmon->pertag->curtag][selmon->sellt] != &layouts[2]) {
+		selmon->lastlayout = selmon->lt[selmon->sellt];
+		selmon->lastshowbar = selmon->showbar;
+		setlayout(&(Arg) { .v = &layouts[2] });
+		if (selmon->showbar) {
+			selmon->showbar = 0;
+			updatebarpos(selmon);
+			XMoveResizeWindow(dpy, selmon->barwin, selmon->wx + sp,
+			                  selmon->by + vp, selmon->ww - 2 * sp, bh);
+			arrange(selmon);
+		}
+	} else if (selmon->lastlayout) {
+		setlayout(&(Arg) { .v = selmon->lastlayout });
+		selmon->lastlayout = NULL;
+		selmon->showbar = selmon->lastshowbar;
+		updatebarpos(selmon);
+		XMoveResizeWindow(dpy, selmon->barwin, selmon->wx + sp,
+		                  selmon->by + vp, selmon->ww - 2 * sp, bh);
+		arrange(selmon);
+	}
 }
 
 void
