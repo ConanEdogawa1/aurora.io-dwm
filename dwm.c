@@ -168,6 +168,8 @@ static void detachstack(Client *c);
 static Monitor *dirtomon(int dir);
 static void drawbar(Monitor *m);
 static void drawbars(void);
+static int drawstatusbar(Monitor *m, int bh, char* text);
+static int statusbarwidth(char *text, int maxw);
 static void enternotify(XEvent *e);
 static void expose(XEvent *e);
 static void focus(Client *c);
@@ -251,7 +253,7 @@ static void zoom(const Arg *arg);
 
 /* variables */
 static const char broken[] = "broken";
-static char stext[256];
+static char stext[1024];
 static int screen;
 static int sw, sh;           /* X display screen geometry width, height */
 static int bh;               /* bar height */
@@ -466,7 +468,7 @@ buttonpress(XEvent *e)
 			arg.ui = 1 << i;
 		} else if (ev->x < x + TEXTW(selmon->ltsymbol))
 			click = ClkLtSymbol;
-		else if (ev->x > selmon->ww - (int)TEXTW(stext) + lrpad - 2)
+		else if (ev->x > selmon->ww - statusbarwidth(stext, selmon->ww))
 			click = ClkStatusText;
 		else
 			click = ClkWinTitle;
@@ -511,7 +513,7 @@ cleanup(void)
 		cleanupmon(mons);
 	for (i = 0; i < CurLast; i++)
 		drw_cur_free(drw, cursor[i]);
-	for (i = 0; i < LENGTH(colors); i++)
+	for (i = 0; i < LENGTH(colors) + 1; i++)
 		drw_scm_free(drw, scheme[i], 3);
 	free(scheme);
 	XDestroyWindow(dpy, wmcheckwin);
@@ -742,6 +744,220 @@ dirtomon(int dir)
 	return m;
 }
 
+/* ---- status2d (audit fixes #1, #4, #12, #16, S2) ----
+ * The status text comes from the root window name, i.e. it is fully
+ * externally controlled.  The parser below therefore never reads past
+ * the end of the string: unterminated or malformed codes are skipped,
+ * numeric arguments are clamped to sane ranges, and a color that
+ * cannot be allocated falls back to the current color instead of
+ * killing dwm.  The scratch scheme (scheme[LENGTH(colors)]) holds the
+ * current status colors; stfgalloc/stbgalloc track which of its fg/bg
+ * entries were allocated by status2d itself, so they are freed before
+ * being overwritten instead of leaking an XftColor on every redraw.
+ * The stripped-text buffer is kept and reused between calls. */
+static int stfgalloc, stbgalloc;
+static char *statusbuf;
+static size_t statusbufcap;
+static char *statuscachetext;
+static size_t statuscachecap;
+static int statuscachewidth;
+static int statuswidthcachevalid;
+
+static void
+status_bufensure(size_t need)
+{
+	if (statusbufcap < need) {
+		statusbufcap = need < 128 ? 128 : need;
+		if (!(statusbuf = realloc(statusbuf, statusbufcap)))
+			die("malloc:");
+	}
+}
+
+static void
+status_resetcolors(void)
+{
+	Clr *scm = scheme[LENGTH(colors)];
+
+	if (stfgalloc)
+		drw_clr_free(drw, &scm[ColFg]);
+	if (stbgalloc)
+		drw_clr_free(drw, &scm[ColBg]);
+	stfgalloc = stbgalloc = 0;
+	scm[ColFg] = scheme[SchemeNorm][ColFg];
+	scm[ColBg] = scheme[SchemeNorm][ColBg];
+}
+
+static void
+status_setcolor(int bg, const char *name)
+{
+	Clr tmp, *scm = scheme[LENGTH(colors)];
+
+	if (!drw_clr_create_try(drw, &tmp, name))
+		return; /* allocation failed: keep the current color */
+	if (bg) {
+		if (stbgalloc)
+			drw_clr_free(drw, &scm[ColBg]);
+		scm[ColBg] = tmp;
+		stbgalloc = 1;
+	} else {
+		if (stfgalloc)
+			drw_clr_free(drw, &scm[ColFg]);
+		scm[ColFg] = tmp;
+		stfgalloc = 1;
+	}
+}
+
+/* Parse one integer at *p, bounded by end, eating one trailing comma.
+ * The result is clamped to [lo, hi]; *ok is set to 0 when no digits
+ * are present. */
+static int
+status_parseint(const char **p, const char *end, int lo, int hi, int *ok)
+{
+	long v = 0;
+	int neg = 0;
+
+	*ok = 0;
+	if (*p < end && **p == '-') {
+		neg = 1;
+		(*p)++;
+	}
+	while (*p < end && **p >= '0' && **p <= '9') {
+		*ok = 1;
+		v = v * 10 + (**p - '0');
+		if (v > 100000)
+			v = 100000;
+		(*p)++;
+	}
+	if (*p < end && **p == ',')
+		(*p)++;
+	if (neg)
+		v = -v;
+	return v < lo ? lo : v > hi ? hi : (int)v;
+}
+
+/* Copy the plain segment [seg, seg+len) into the reusable buffer and
+ * return its pixel width.  The buffer keeps the segment for drawing. */
+static int
+status_segwidth(const char *seg, size_t len)
+{
+	status_bufensure(len + 1);
+	memcpy(statusbuf, seg, len);
+	statusbuf[len] = '\0';
+	return drw_fontset_getwidth(drw, statusbuf);
+}
+
+/* Walk the status text once.  With draw == 0 only the total width of
+ * the text (segments plus ^f advances) is computed; with draw != 0
+ * the text is also rendered starting at pen position startx. */
+static int
+status_measure(char *text, int bh, int draw, int startx)
+{
+	const char *p = text, *end = text + strlen(text), *seg = text, *cend, *q;
+	int x = startx, total = 0, segw, k, ok, v, vals[4];
+	char buf[8];
+
+	while (p < end) {
+		if (*p != '^') {
+			p++;
+			continue;
+		}
+		for (cend = p + 1; cend < end && *cend != '^'; cend++)
+			;
+		if (cend >= end) {
+			p++; /* unterminated code: '^' is literal text */
+			continue;
+		}
+		if (p > seg) {
+			segw = status_segwidth(seg, (size_t)(p - seg));
+			if (draw)
+				drw_text(drw, x, 0, segw, bh, 0, statusbuf, 0);
+			x += segw;
+			total += segw;
+		}
+		for (q = p + 1; q < cend; ) {
+			if (*q == 'c' || *q == 'b') {
+				if (q + 8 <= cend) {
+					if (draw) {
+						memcpy(buf, q + 1, 7);
+						buf[7] = '\0';
+						status_setcolor(*q == 'b', buf);
+					}
+					q += 8;
+				} else
+					q = cend; /* truncated color: drop rest of block */
+			} else if (*q == 'd') {
+				if (draw)
+					status_resetcolors();
+				q++;
+			} else if (*q == 'r') {
+				const char *rp = q + 1;
+				for (k = 0, ok = 1; k < 4 && ok; k++)
+					vals[k] = status_parseint(&rp, cend, -10000, 10000, &ok);
+				if (ok && draw && vals[2] > 0 && vals[3] > 0)
+					drw_rect(drw, x + vals[0], vals[1],
+					         (unsigned int)vals[2], (unsigned int)vals[3], 1, 0);
+				q = rp;
+			} else if (*q == 'f') {
+				const char *fp = q + 1;
+				v = status_parseint(&fp, cend, -10000, 10000, &ok);
+				if (ok) {
+					x += v;
+					total += v;
+				}
+				q = fp;
+			} else
+				q++;
+		}
+		p = cend + 1;
+		seg = p;
+	}
+	if (p > seg) {
+		segw = status_segwidth(seg, (size_t)(p - seg));
+		if (draw)
+			drw_text(drw, x, 0, segw, bh, 0, statusbuf, 0);
+		total += segw;
+	}
+	return total;
+}
+
+int
+drawstatusbar(Monitor *m, int bh, char *stext)
+{
+	int w, ret;
+
+	w = status_measure(stext, bh, 0, 0) + 2; /* 1px padding on both sides */
+	ret = m->ww - w;
+
+	drw_setscheme(drw, scheme[LENGTH(colors)]);
+	status_resetcolors();
+	drw_rect(drw, ret, 0, (unsigned int)w, bh, 1, 1);
+	status_measure(stext, bh, 1, ret + 1);
+	drw_setscheme(drw, scheme[SchemeNorm]);
+
+	return ret;
+}
+
+int
+statusbarwidth(char *text, int maxw)
+{
+	size_t len = strlen(text);
+	int w;
+
+	if (!statuswidthcachevalid || !statuscachetext
+	|| strcmp(statuscachetext, text) != 0) {
+		if (statuscachecap < len + 1) {
+			statuscachecap = len + 1 < 128 ? 128 : len + 1;
+			if (!(statuscachetext = realloc(statuscachetext, statuscachecap)))
+				die("malloc:");
+		}
+		memcpy(statuscachetext, text, len + 1);
+		statuscachewidth = status_measure(text, 0, 0, 0) + 2;
+		statuswidthcachevalid = 1;
+	}
+	w = statuscachewidth;
+	return w < 0 ? 0 : w > maxw ? maxw : w;
+}
+
 void
 drawbar(Monitor *m)
 {
@@ -756,9 +972,7 @@ drawbar(Monitor *m)
 
 	/* draw status first so it can be overdrawn by tags later */
 	if (m == selmon) { /* status is only drawn on selected monitor */
-		drw_setscheme(drw, scheme[SchemeNorm]);
-		tw = TEXTW(stext) - lrpad + 2; /* 2px right padding */
-		drw_text(drw, m->ww - tw, 0, tw, bh, 0, stext, 0);
+		tw = m->ww - drawstatusbar(m, bh, stext);
 	}
 
 	for (c = m->clients; c; c = c->next) {
@@ -1740,7 +1954,8 @@ setup(void)
 	cursor[CurResize] = drw_cur_create(drw, XC_sizing);
 	cursor[CurMove] = drw_cur_create(drw, XC_fleur);
 	/* init appearance */
-	scheme = ecalloc(LENGTH(colors), sizeof(Clr *));
+	scheme = ecalloc(LENGTH(colors) + 1, sizeof(Clr *));
+	scheme[LENGTH(colors)] = drw_scm_create(drw, colors[0], 3);
 	for (i = 0; i < LENGTH(colors); i++)
 		scheme[i] = drw_scm_create(drw, colors[i], 3);
 	/* init bars */

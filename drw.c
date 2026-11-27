@@ -166,15 +166,24 @@ drw_fontset_free(Fnt *font)
 	}
 }
 
+/* Non-fatal variant of drw_clr_create: returns 0 when the color
+ * cannot be allocated, leaving *dest untouched, so callers that take
+ * color names from external input can fall back instead of dying. */
+int
+drw_clr_create_try(Drw *drw, Clr *dest, const char *clrname)
+{
+	if (!drw || !dest || !clrname)
+		return 0;
+
+	return XftColorAllocName(drw->dpy, DefaultVisual(drw->dpy, drw->screen),
+	                         DefaultColormap(drw->dpy, drw->screen),
+	                         clrname, dest) != 0;
+}
+
 void
 drw_clr_create(Drw *drw, Clr *dest, const char *clrname)
 {
-	if (!drw || !dest || !clrname)
-		return;
-
-	if (!XftColorAllocName(drw->dpy, DefaultVisual(drw->dpy, drw->screen),
-	                       DefaultColormap(drw->dpy, drw->screen),
-	                       clrname, dest))
+	if (!drw_clr_create_try(drw, dest, clrname))
 		die("error, cannot allocate color '%s'", clrname);
 }
 
