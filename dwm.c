@@ -236,6 +236,8 @@ static void showhide(Client *c);
 static void spawn(const Arg *arg);
 static void tag(const Arg *arg);
 static void tagmon(const Arg *arg);
+static void tagtoleft(const Arg *arg);
+static void tagtoright(const Arg *arg);
 static void tile(Monitor *m);
 static void togglebar(const Arg *arg);
 static void togglefloating(const Arg *arg);
@@ -256,6 +258,8 @@ static void updatetitle(Client *c);
 static void updatewindowtype(Client *c);
 static void updatewmhints(Client *c);
 static void view(const Arg *arg);
+static void viewtoleft(const Arg *arg);
+static void viewtoright(const Arg *arg);
 static Client *wintoclient(Window w);
 static Monitor *wintomon(Window w);
 static int xerror(Display *dpy, XErrorEvent *ee);
@@ -2143,6 +2147,36 @@ tagmon(const Arg *arg)
 }
 
 void
+tagtoleft(const Arg *arg) {
+	unsigned int ts = selmon->tagset[selmon->seltags] & TAGMASK;
+
+	/* audit fix #11: keep the scratchtag bit out of the shift */
+	if (selmon->sel != NULL
+	&& __builtin_popcount(ts) == 1 && ts > 1) {
+		selmon->sel->tags = (selmon->sel->tags & scratchtag)
+			| ((selmon->sel->tags & TAGMASK) >> 1);
+		setclienttagprop(selmon->sel);
+		focus(NULL);
+		arrange(selmon);
+	}
+}
+
+void
+tagtoright(const Arg *arg) {
+	unsigned int ts = selmon->tagset[selmon->seltags] & TAGMASK;
+
+	/* audit fix #11: keep the scratchtag bit out of the shift */
+	if (selmon->sel != NULL
+	&& __builtin_popcount(ts) == 1 && (ts & (TAGMASK >> 1))) {
+		selmon->sel->tags = (selmon->sel->tags & scratchtag)
+			| ((selmon->sel->tags & TAGMASK) << 1);
+		setclienttagprop(selmon->sel);
+		focus(NULL);
+		arrange(selmon);
+	}
+}
+
+void
 tile(Monitor *m)
 {
 	unsigned int i, n, h, r, oe = enablegaps, ie = enablegaps, mw, my, ty;
@@ -2602,6 +2636,24 @@ view(const Arg *arg)
 
 	focus(NULL);
 	arrange(selmon);
+}
+
+void
+viewtoleft(const Arg *arg) {
+	unsigned int ts = selmon->tagset[selmon->seltags] & TAGMASK;
+
+	/* audit fix #11: go through view() so pertag state stays in sync */
+	if (__builtin_popcount(ts) == 1 && ts > 1)
+		view(&(Arg) { .ui = ts >> 1 });
+}
+
+void
+viewtoright(const Arg *arg) {
+	unsigned int ts = selmon->tagset[selmon->seltags] & TAGMASK;
+
+	/* audit fix #11: go through view() so pertag state stays in sync */
+	if (__builtin_popcount(ts) == 1 && (ts & (TAGMASK >> 1)))
+		view(&(Arg) { .ui = ts << 1 });
 }
 
 Client *
