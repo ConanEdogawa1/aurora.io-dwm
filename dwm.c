@@ -165,6 +165,7 @@ static int applysizehints(Client *c, int *x, int *y, int *w, int *h, int interac
 static void arrange(Monitor *m);
 static void arrangemon(Monitor *m);
 static void attach(Client *c);
+static void attachbottom(Client *c);
 static void attachstack(Client *c);
 static void buttonpress(XEvent *e);
 static void checkotherwm(void);
@@ -480,6 +481,15 @@ attach(Client *c)
 {
 	c->next = c->mon->clients;
 	c->mon->clients = c;
+}
+
+void
+attachbottom(Client *c)
+{
+	Client **tc;
+	c->next = NULL;
+	for (tc = &c->mon->clients; *tc; tc = &(*tc)->next);
+	*tc = c;
 }
 
 void
@@ -1433,7 +1443,7 @@ manage(Window w, XWindowAttributes *wa)
 		c->isfloating = c->oldstate = trans != None || c->isfixed;
 	if (c->isfloating)
 		XRaiseWindow(dpy, c->win);
-	attach(c);
+	attachbottom(c);
 	attachstack(c);
 	XChangeProperty(dpy, root, netatom[NetClientList], XA_WINDOW, 32, PropModeAppend,
 		(unsigned char *) &(c->win), 1);
@@ -2388,12 +2398,13 @@ killoverflow(Monitor *m)
 		if (i >= nm)
 			seg[i - nm] = c;
 	/* the stack column holds at most stackmax windows; kill the
-	 * excess first-joined (tail-most) ones, first in first out.
+	 * excess first-joined ones, first in first out: attachbottom
+	 * keeps the list in join order, so they are seg[0], seg[1], ...
 	 * Killing is asynchronous -- a victim stays in the list until
 	 * its DestroyNotify is handled -- so the victims are all
 	 * picked from this snapshot up front; the selected and
 	 * fullscreen windows are never killed */
-	for (i = k; i-- > 0 && excess > 0;) {
+	for (i = 0; i < k && excess > 0; i++) {
 		c = seg[i];
 		if (c == m->sel || c->isfullscreen)
 			continue;
