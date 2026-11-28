@@ -2586,6 +2586,9 @@ unmanage(Client *c, int destroyed)
 	 * whose tags were cleared) took no part in the layout, so
 	 * its exit must not trigger a full relayout either */
 		arrange(m);
+	else
+		drawbar(m); /* the layout did not change, but the tag
+		 * occupancy the bar shows may have */
 }
 
 void
