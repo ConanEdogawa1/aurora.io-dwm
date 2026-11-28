@@ -2357,19 +2357,26 @@ tagtoright(const Arg *arg) {
 }
 
 static void
+forcekillwin(Client *c)
+{
+	/* killclient()'s fallback for clients without WM_DELETE,
+	 * addressed to an arbitrary client */
+	XGrabServer(dpy);
+	XSetErrorHandler(xerrordummy);
+	XSetCloseDownMode(dpy, DestroyAll);
+	XKillClient(dpy, c->win);
+	XSync(dpy, False);
+	XSetErrorHandler(xerror);
+	XUngrabServer(dpy);
+}
+
+static void
 killwin(Client *c)
 {
 	/* the same close request killclient() sends to the selected
 	 * window, addressed to an arbitrary client */
-	if (!sendevent(c, wmatom[WMDelete])) {
-		XGrabServer(dpy);
-		XSetErrorHandler(xerrordummy);
-		XSetCloseDownMode(dpy, DestroyAll);
-		XKillClient(dpy, c->win);
-		XSync(dpy, False);
-		XSetErrorHandler(xerror);
-		XUngrabServer(dpy);
-	}
+	if (!sendevent(c, wmatom[WMDelete]))
+		forcekillwin(c);
 }
 
 static void
@@ -2377,6 +2384,16 @@ killoverflow(Monitor *m)
 {
 	unsigned int i, n, nm, k, excess;
 	Client *c, **seg;
+
+	/* a victim from an earlier call that ignored WM_DELETE is
+	 * still in the list with tags == 0 -- invisible on every
+	 * tagset and beyond the user's reach; force it out now.
+	 * Nothing else leaves a tiled client with tags == 0:
+	 * applyrules falls back to the current tagset, and the
+	 * scratchpad keeps its own tag */
+	for (c = m->clients; c; c = c->next)
+		if (!c->isfloating && c->tags == 0)
+			forcekillwin(c);
 
 	if (!stackmax)
 		return;
@@ -2398,11 +2415,12 @@ killoverflow(Monitor *m)
 	 * list is newest-first, so they are seg[k-1], seg[k-2], ...
 	 * Killing is asynchronous -- a victim stays in the list until
 	 * its DestroyNotify is handled -- so the victims are all
-	 * picked from this snapshot up front; the selected and
-	 * fullscreen windows are never killed */
+	 * picked from this snapshot up front; the selected window
+	 * is never killed (a fullscreen window is floating while
+	 * fullscreen, so it never enters the segment) */
 	for (i = k; excess > 0 && i-- > 0;) {
 		c = seg[i];
-		if (c == m->sel || c->isfullscreen)
+		if (c == m->sel)
 			continue;
 		excess--;
 		killwin(c);
