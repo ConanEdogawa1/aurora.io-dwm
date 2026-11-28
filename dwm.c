@@ -2410,6 +2410,10 @@ killoverflow(Monitor *m)
 			continue;
 		excess--;
 		killwin(c);
+		c->tags = 0; /* leave the layout in the arrange() that
+		 * follows in manage(): the second relayout after
+		 * its DestroyNotify (a full extra resize round for
+		 * every stack window) never happens */
 	}
 	free(seg);
 }
