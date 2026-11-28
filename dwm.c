@@ -2379,6 +2379,19 @@ killwin(Client *c)
 		forcekillwin(c);
 }
 
+static int
+stackwinheight(Client *c)
+{
+	/* the height a stack window takes at its minimum: the floor
+	 * applysizehints() enforces (the bar height always, the size
+	 * hints minimum when resizehints is on), plus its border */
+	int h = bh;
+
+	if (resizehints && c->minh > h)
+		h = c->minh;
+	return h + 2 * c->bw;
+}
+
 static void
 killoverflow(Monitor *m)
 {
@@ -2403,14 +2416,36 @@ killoverflow(Monitor *m)
 	for (n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
 	nm = MIN(n, (unsigned int)m->nmaster);
 	k = n - nm;
-	if (k <= stackmax)
+	if (k == 0)
 		return;
-	excess = k - stackmax;
 	seg = ecalloc(k, sizeof(Client *));
 	for (i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++)
 		if (i >= nm)
 			seg[i - nm] = c;
-	/* the stack column holds at most stackmax windows; kill the
+	excess = k > stackmax ? k - stackmax : 0;
+	{ /* the count cap alone does not see saturation: when the
+	 *  stack windows' minimum heights plus the inner gaps
+	 *  between them exceed the column height, tile() piles
+	 *  the excess onto the bottom of the column. Price the
+	 *  segment and raise the excess until the rest fits */
+		int avail = (int)m->wh - 2 * (int)m->gappoh * enablegaps;
+		int total = (int)m->gappih * enablegaps * ((int)k - 1);
+		unsigned int f;
+
+		for (i = 0; i < k; i++)
+			total += stackwinheight(seg[i]);
+		for (f = 0; total > avail && f < k; f++)
+			total -= stackwinheight(seg[k - 1 - f])
+				+ (int)m->gappih * enablegaps;
+		if (f > excess)
+			excess = f;
+	}
+	if (!excess) {
+		free(seg);
+		return;
+	}
+	/* the stack column holds at most stackmax windows, and
+	 * never more than fit at their minimum heights; kill the
 	 * excess first-joined ones, first in first out: the client
 	 * list is newest-first, so they are seg[k-1], seg[k-2], ...
 	 * Killing is asynchronous -- a victim stays in the list until
