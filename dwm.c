@@ -1312,6 +1312,7 @@ void
 incnmaster(const Arg *arg)
 {
 	selmon->nmaster = selmon->pertag->nmasters[selmon->pertag->curtag] = MAX(selmon->nmaster + arg->i, 0);
+	killoverflow(selmon); /* fewer masters means a longer stack segment */
 	arrange(selmon);
 }
 
@@ -1907,6 +1908,7 @@ sendmon(Client *c, Monitor *m)
 	setclienttagprop(c);
 	if (c->isfullscreen)
 		resizeclient(c, m->mx, m->my, m->mw, m->mh);
+	killoverflow(m); /* the target monitor may overflow */
 	focus(NULL);
 	arrange(NULL);
 }
@@ -2541,6 +2543,7 @@ toggleview(const Arg *arg)
 			togglebar(NULL);
 
 		focus(NULL);
+		killoverflow(selmon); /* a tag added to the view may overflow the stack */
 		arrange(selmon);
 	}
 }
@@ -2878,6 +2881,7 @@ view(const Arg *arg)
 		togglebar(NULL);
 
 	focus(NULL);
+	killoverflow(selmon); /* the new view may hold more stack windows than the cap */
 	arrange(selmon);
 }
 
