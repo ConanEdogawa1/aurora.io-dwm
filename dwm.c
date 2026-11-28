@@ -200,6 +200,7 @@ static void grabkeys(void);
 static void incnmaster(const Arg *arg);
 static void keypress(XEvent *e);
 static void killclient(const Arg *arg);
+static void killoverflow(Monitor *m);
 static void manage(Window w, XWindowAttributes *wa);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
@@ -1441,6 +1442,7 @@ manage(Window w, XWindowAttributes *wa)
 	if (c->mon == selmon)
 		unfocus(selmon->sel, 0);
 	c->mon->sel = c;
+	killoverflow(c->mon);
 	arrange(c->mon);
 	XMapWindow(dpy, c->win);
 	focus(NULL);
@@ -2347,6 +2349,79 @@ tagtoright(const Arg *arg) {
 		arrange(selmon);
 	}
 }
+
+static unsigned int
+stackwinreq(Client *c)
+{
+	/* outer height a stack window needs to stay usable:
+	 * stackkillrows rows of its own size-hint grid, or a fixed
+	 * fallback for clients without hints */
+	if (!c->hintsvalid)
+		updatesizehints(c);
+	if (c->inch > 0)
+		return (unsigned int)(c->baseh + (int)stackkillrows * c->inch + 2 * c->bw);
+	return 100;
+}
+
+static void
+killwin(Client *c)
+{
+	/* the same close request killclient() sends to the selected
+	 * window, addressed to an arbitrary client */
+	if (!sendevent(c, wmatom[WMDelete])) {
+		XGrabServer(dpy);
+		XSetErrorHandler(xerrordummy);
+		XSetCloseDownMode(dpy, DestroyAll);
+		XKillClient(dpy, c->win);
+		XSync(dpy, False);
+		XSetErrorHandler(xerror);
+		XUngrabServer(dpy);
+	}
+}
+
+static void
+killoverflow(Monitor *m)
+{
+	unsigned int i, n, nm, k, need;
+	int budget;
+	Client *c, **seg;
+
+	if (!stackkillrows)
+		return;
+	if (m->lt[m->sellt]->arrange != tile)
+		return;
+
+	for (n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
+	nm = MIN(n, (unsigned int)m->nmaster);
+	k = n - nm;
+	if (k == 0)
+		return;
+	budget = (int)m->wh - 2 * (int)m->gappoh * enablegaps;
+	need = (unsigned int)m->gappih * enablegaps * (k - 1);
+	seg = ecalloc(k, sizeof(Client *));
+	for (i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++)
+		if (i >= nm) {
+			seg[i - nm] = c;
+			need += stackwinreq(c);
+		}
+	/* the stack column is full when the sum of its windows'
+	 * heights plus the gaps between them exceeds the master
+	 * height; kill the first-joined (tail-most) stack windows
+	 * until the remaining ones fit. Killing is asynchronous --
+	 * a victim stays in the list until its DestroyNotify is
+	 * handled -- so the victims are all picked from this
+	 * snapshot up front; the selected and fullscreen windows
+	 * are never killed */
+	for (i = k; i-- > 0 && (int)need > budget;) {
+		c = seg[i];
+		if (c == m->sel || c->isfullscreen)
+			continue;
+		need -= stackwinreq(c) + (unsigned int)m->gappih * enablegaps;
+		killwin(c);
+	}
+	free(seg);
+}
+
 
 void
 tile(Monitor *m)
