@@ -201,7 +201,6 @@ static void incnmaster(const Arg *arg);
 static void keypress(XEvent *e);
 static void killclient(const Arg *arg);
 static void killoverflow(Monitor *m);
-static void squeezekill(Monitor *m);
 static void manage(Window w, XWindowAttributes *wa);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
@@ -1445,7 +1444,6 @@ manage(Window w, XWindowAttributes *wa)
 	c->mon->sel = c;
 	killoverflow(c->mon);
 	arrange(c->mon);
-	squeezekill(c->mon);
 	XMapWindow(dpy, c->win);
 	focus(NULL);
 }
@@ -2352,19 +2350,6 @@ tagtoright(const Arg *arg) {
 	}
 }
 
-static unsigned int
-stackwinreq(Client *c)
-{
-	/* outer height a stack window needs to stay usable:
-	 * stackkillrows rows of its own size-hint grid, or a fixed
-	 * fallback for clients without hints */
-	if (!c->hintsvalid)
-		updatesizehints(c);
-	if (c->inch > 0)
-		return (unsigned int)(c->baseh + (int)stackkillrows * c->inch + 2 * c->bw);
-	return 100;
-}
-
 static void
 killwin(Client *c)
 {
@@ -2384,11 +2369,10 @@ killwin(Client *c)
 static void
 killoverflow(Monitor *m)
 {
-	unsigned int i, n, nm, k, need;
-	int budget;
+	unsigned int i, n, nm, k, excess;
 	Client *c, **seg;
 
-	if (!stackkillrows)
+	if (!stackmax)
 		return;
 	if (m->lt[m->sellt]->arrange != tile)
 		return;
@@ -2396,67 +2380,28 @@ killoverflow(Monitor *m)
 	for (n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
 	nm = MIN(n, (unsigned int)m->nmaster);
 	k = n - nm;
-	if (k == 0)
+	if (k <= stackmax)
 		return;
-	budget = (int)m->wh - 2 * (int)m->gappoh * enablegaps;
-	need = (unsigned int)m->gappih * enablegaps * (k - 1);
+	excess = k - stackmax;
 	seg = ecalloc(k, sizeof(Client *));
 	for (i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++)
-		if (i >= nm) {
+		if (i >= nm)
 			seg[i - nm] = c;
-			need += stackwinreq(c);
-		}
-	/* the stack column is full when the sum of its windows'
-	 * heights plus the gaps between them exceeds the master
-	 * height; kill the first-joined (tail-most) stack windows
-	 * until the remaining ones fit. Killing is asynchronous --
-	 * a victim stays in the list until its DestroyNotify is
-	 * handled -- so the victims are all picked from this
-	 * snapshot up front; the selected and fullscreen windows
-	 * are never killed */
-	for (i = k; i-- > 0 && (int)need > budget;) {
+	/* the stack column holds at most stackmax windows; kill the
+	 * excess first-joined (tail-most) ones, first in first out.
+	 * Killing is asynchronous -- a victim stays in the list until
+	 * its DestroyNotify is handled -- so the victims are all
+	 * picked from this snapshot up front; the selected and
+	 * fullscreen windows are never killed */
+	for (i = k; i-- > 0 && excess > 0;) {
 		c = seg[i];
 		if (c == m->sel || c->isfullscreen)
 			continue;
-		need -= stackwinreq(c) + (unsigned int)m->gappih * enablegaps;
+		excess--;
 		killwin(c);
 	}
 	free(seg);
 }
-
-static void
-squeezekill(Monitor *m)
-{
-	unsigned int i, n, nm, req, lim;
-	int squeezed = 0;
-	Client *c, *v = NULL;
-
-	if (!stackkillrows)
-		return;
-	if (m->lt[m->sellt]->arrange != tile)
-		return;
-
-	for (n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
-	nm = MIN(n, (unsigned int)m->nmaster);
-	/* reality check on the geometry tile() just produced: if any
-	 * stack window ended up below its usable height, whatever
-	 * the capacity estimate in killoverflow() predicted, kill
-	 * the first-joined stack window (at most one per new window;
-	 * the estimate covers bursts). One row of slack covers the
-	 * size-hint grid rounding in applysizehints() */
-	for (i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++)
-		if (i >= nm) {
-			req = stackwinreq(c);
-			lim = c->inch > 1 ? req - (unsigned int)c->inch + 1 : req;
-			if (c->h + 2 * c->bw < (int)lim)
-				squeezed = 1;
-			if (c != m->sel && !c->isfullscreen)
-				v = c;
-		}
-	if (squeezed && v)
-		killwin(v);
-}
-
 
 void
 tile(Monitor *m)
