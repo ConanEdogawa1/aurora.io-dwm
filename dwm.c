@@ -1443,9 +1443,12 @@ manage(Window w, XWindowAttributes *wa)
 	if (c->mon == selmon)
 		unfocus(selmon->sel, 0);
 	c->mon->sel = c;
+	XMapWindow(dpy, c->win); /* map now, while the window is still
+	 * parked off-screen: it draws its content there, and the
+	 * arrange() below moves it into its slot already drawn,
+	 * so the slot it takes over never flashes wallpaper */
 	killoverflow(c->mon);
 	arrange(c->mon);
-	XMapWindow(dpy, c->win);
 	focus(NULL);
 }
 
@@ -2559,6 +2562,7 @@ void
 unmanage(Client *c, int destroyed)
 {
 	Monitor *m = c->mon;
+	int wasvisible = ISVISIBLE(c);
 	XWindowChanges wc;
 
 	detach(c);
@@ -2578,7 +2582,10 @@ unmanage(Client *c, int destroyed)
 	free(c);
 	focus(NULL);
 	updateclientlist();
-	arrange(m);
+	if (wasvisible) /* an invisible window (e.g. a stackkill victim
+	 * whose tags were cleared) took no part in the layout, so
+	 * its exit must not trigger a full relayout either */
+		arrange(m);
 }
 
 void
