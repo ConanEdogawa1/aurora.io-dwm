@@ -201,6 +201,7 @@ static void incnmaster(const Arg *arg);
 static void keypress(XEvent *e);
 static void killclient(const Arg *arg);
 static void killoverflow(Monitor *m);
+static void squeezekill(Monitor *m);
 static void manage(Window w, XWindowAttributes *wa);
 static void mappingnotify(XEvent *e);
 static void maprequest(XEvent *e);
@@ -1444,6 +1445,7 @@ manage(Window w, XWindowAttributes *wa)
 	c->mon->sel = c;
 	killoverflow(c->mon);
 	arrange(c->mon);
+	squeezekill(c->mon);
 	XMapWindow(dpy, c->win);
 	focus(NULL);
 }
@@ -2420,6 +2422,39 @@ killoverflow(Monitor *m)
 		killwin(c);
 	}
 	free(seg);
+}
+
+static void
+squeezekill(Monitor *m)
+{
+	unsigned int i, n, nm, req, lim;
+	int squeezed = 0;
+	Client *c, *v = NULL;
+
+	if (!stackkillrows)
+		return;
+	if (m->lt[m->sellt]->arrange != tile)
+		return;
+
+	for (n = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), n++);
+	nm = MIN(n, (unsigned int)m->nmaster);
+	/* reality check on the geometry tile() just produced: if any
+	 * stack window ended up below its usable height, whatever
+	 * the capacity estimate in killoverflow() predicted, kill
+	 * the first-joined stack window (at most one per new window;
+	 * the estimate covers bursts). One row of slack covers the
+	 * size-hint grid rounding in applysizehints() */
+	for (i = 0, c = nexttiled(m->clients); c; c = nexttiled(c->next), i++)
+		if (i >= nm) {
+			req = stackwinreq(c);
+			lim = c->inch > 1 ? req - (unsigned int)c->inch + 1 : req;
+			if (c->h + 2 * c->bw < (int)lim)
+				squeezed = 1;
+			if (c != m->sel && !c->isfullscreen)
+				v = c;
+		}
+	if (squeezed && v)
+		killwin(v);
 }
 
 
